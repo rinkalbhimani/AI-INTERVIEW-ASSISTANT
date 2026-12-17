@@ -167,14 +167,17 @@ export async function startRealtimeTranscription(
   const offer = await pc.createOffer();
   await pc.setLocalDescription(offer);
 
-  const sdpRes = await fetch("https://api.openai.com/v1/realtime", {
-    method: "POST",
-    body: offer.sdp,
-    headers: {
-      Authorization: `Bearer ${tokenData.clientSecret}`,
-      "Content-Type": "application/sdp",
-    },
-  });
+  const sdpRes = await fetch(
+    "https://api.openai.com/v1/realtime?model=gpt-4o-realtime-preview",
+    {
+      method: "POST",
+      body: offer.sdp,
+      headers: {
+        Authorization: `Bearer ${tokenData.clientSecret}`,
+        "Content-Type": "application/sdp",
+      },
+    }
+  );
 
   if (!sdpRes.ok) {
     stop();

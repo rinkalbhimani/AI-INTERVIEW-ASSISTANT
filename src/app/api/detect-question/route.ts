@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import { callGeminiJson } from "@/lib/ai/geminiServer";
 
 export const runtime = "nodejs";
 
@@ -9,13 +10,14 @@ interface DetectQuestionRequest {
 }
 
 export async function POST(req: NextRequest) {
+  const geminiKey = process.env.GEMINI_API_KEY?.trim();
   const apiKey = process.env.OPENAI_API_KEY?.trim();
 
-  if (!apiKey) {
+  if (!geminiKey && !apiKey) {
     return NextResponse.json(
       {
         error:
-          "OPENAI_API_KEY is not configured on the server. Add it to .env.local to enable AI question detection.",
+          "Neither GEMINI_API_KEY nor OPENAI_API_KEY is configured on the server.",
       },
       { status: 503 }
     );
@@ -53,7 +55,7 @@ Rules:
 2. Ignore greetings, audio checks, acknowledgements, and irrelevant small talk (e.g. "Hello", "Hi", "Can you hear me", "Okay", "Thank you", "Good morning", "Haanji").
 3. Ignore incomplete sentence fragments or cut-off thoughts that are not yet a complete question.
 4. If the latest segment is a follow-up question (e.g. "And how would you optimize it?", "Why?", "What about in production?"), use the recent context to rewrite it into a clear standalone question and set isFollowUp=true.
-5. Preserve the original spoken language in the returned question.
+5. Preserve the original spoken language in the returned question, and return the full language name in "language" (e.g. "English", "Hindi", "Gujarati").
 
 Respond ONLY with valid JSON:
 {
@@ -76,6 +78,32 @@ Respond ONLY with valid JSON:
     .join("\n\n");
 
   try {
+    if (geminiKey) {
+      const parsed = await callGeminiJson<{
+        isQuestion?: boolean;
+        question?: string;
+        language?: string;
+        isFollowUp?: boolean;
+      }>({
+        apiKey: geminiKey,
+        temperature: 0,
+        maxOutputTokens: 256,
+        systemInstruction: systemPrompt,
+        parts: [{ text: userContent }],
+      });
+
+      return NextResponse.json({
+        isQuestion: Boolean(parsed.isQuestion),
+        question:
+          typeof parsed.question === "string" ? parsed.question.trim() : "",
+        language:
+          typeof parsed.language === "string" && parsed.language.trim()
+            ? parsed.language.trim()
+            : body.detectedLanguage || "English",
+        isFollowUp: Boolean(parsed.isFollowUp),
+      });
+    }
+
     const response = await fetch("https://api.openai.com/v1/chat/completions", {
       method: "POST",
       headers: {

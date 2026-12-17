@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import { callGeminiJson } from "@/lib/ai/geminiServer";
 
 export const runtime = "nodejs";
 
@@ -9,13 +10,14 @@ interface GenerateAnswerRequest {
 }
 
 export async function POST(req: NextRequest) {
+  const geminiKey = process.env.GEMINI_API_KEY?.trim();
   const apiKey = process.env.OPENAI_API_KEY?.trim();
 
-  if (!apiKey) {
+  if (!geminiKey && !apiKey) {
     return NextResponse.json(
       {
         error:
-          "OPENAI_API_KEY is not configured on the server. Add it to .env.local to enable AI answer generation.",
+          "Neither GEMINI_API_KEY nor OPENAI_API_KEY is configured on the server.",
       },
       { status: 503 }
     );
@@ -72,6 +74,38 @@ Respond ONLY with valid JSON:
     .join("\n\n");
 
   try {
+    if (geminiKey) {
+      const parsed = await callGeminiJson<{
+        answer?: string;
+        language?: string;
+        needsVerification?: boolean;
+      }>({
+        apiKey: geminiKey,
+        temperature: 0.3,
+        maxOutputTokens: 350,
+        systemInstruction: systemPrompt,
+        parts: [{ text: userContent }],
+      });
+
+      const answerText =
+        typeof parsed.answer === "string" ? parsed.answer.trim() : "";
+      if (!answerText) {
+        return NextResponse.json(
+          { error: "Gemini did not return an answer." },
+          { status: 502 }
+        );
+      }
+
+      return NextResponse.json({
+        answer: answerText,
+        language:
+          typeof parsed.language === "string" && parsed.language.trim()
+            ? parsed.language.trim()
+            : language,
+        needsVerification: Boolean(parsed.needsVerification),
+      });
+    }
+
     const response = await fetch("https://api.openai.com/v1/chat/completions", {
       method: "POST",
       headers: {

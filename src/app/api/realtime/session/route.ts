@@ -36,6 +36,7 @@ export async function POST() {
             threshold: 0.5,
             prefix_padding_ms: 300,
             silence_duration_ms: 550,
+            create_response: false,
           },
           input_audio_noise_reduction: {
             type: "near_field",

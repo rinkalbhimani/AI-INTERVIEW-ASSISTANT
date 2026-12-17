@@ -36,9 +36,10 @@ import {
   type TabAudioSession,
 } from "@/lib/audio/tabAudioCapture";
 import {
-  startRealtimeTranscription,
-  type RealtimeTranscriberSession,
-} from "@/lib/realtime/realtimeTranscriber";
+  startSpeechSegmenter,
+  type SpeechSegmenterSession,
+} from "@/lib/audio/speechSegmenter";
+import { transcribeSpeechSegment } from "@/lib/ai/transcriber";
 import { detectSpokenQuestion } from "@/lib/ai/questionDetector";
 import { generateSuggestedAnswer } from "@/lib/ai/answerGenerator";
 
@@ -68,17 +69,21 @@ export function VoiceAssistant() {
   const [audioLevel, setAudioLevel] = useState(0);
   const [chunkCount, setChunkCount] = useState(0);
 
+  const [isSpeaking, setIsSpeaking] = useState(false);
+  const [isTranscribing, setIsTranscribing] = useState(false);
+
   const micSessionRef = useRef<MicrophoneSession | null>(null);
   const tabSessionRef = useRef<TabAudioSession | null>(null);
-  const transcriberRef = useRef<RealtimeTranscriberSession | null>(null);
+  const segmenterRef = useRef<SpeechSegmenterSession | null>(null);
   const finalContextRef = useRef<string[]>([]);
+  const lastTranscriptTextRef = useRef<string>("");
   const lastQuestionTextRef = useRef<string>("");
 
   useEffect(() => {
     return () => {
-      if (transcriberRef.current) {
-        transcriberRef.current.stop();
-        transcriberRef.current = null;
+      if (segmenterRef.current) {
+        void segmenterRef.current.stop();
+        segmenterRef.current = null;
       }
       if (micSessionRef.current) {
         void micSessionRef.current.stop();
@@ -168,35 +173,48 @@ export function VoiceAssistant() {
   };
 
   const attachTranscription = async (stream: MediaStream) => {
-    if (transcriberRef.current) {
-      transcriberRef.current.stop();
-      transcriberRef.current = null;
+    if (segmenterRef.current) {
+      await segmenterRef.current.stop();
+      segmenterRef.current = null;
     }
-    try {
-      const transcriber = await startRealtimeTranscription(stream, {
-        onStatus: (msg) => setStatusMessage(msg),
-        onDelta: (seg) => upsertTranscript(seg),
-        onFinal: (seg) => {
-          void handleFinalTranscript(seg);
-        },
-        onError: (msg) => setErrorMessage(msg),
-      });
-      transcriberRef.current = transcriber;
-    } catch (err) {
-      const message =
-        err instanceof Error
-          ? err.message
-          : "Real-time transcription could not be started.";
-      setStatusMessage(
-        `Audio capture active, but transcription is unavailable: ${message}`
-      );
-    }
+
+    const segmenter = startSpeechSegmenter(stream, {
+      onSpeechStateChange: (speaking) => setIsSpeaking(speaking),
+      onSegment: (payload) => {
+        void (async () => {
+          setIsTranscribing(true);
+          try {
+            const segment = await transcribeSpeechSegment(payload);
+            if (!segment) return;
+            if (
+              segment.text.toLowerCase() ===
+              lastTranscriptTextRef.current.toLowerCase()
+            ) {
+              return;
+            }
+            lastTranscriptTextRef.current = segment.text;
+            await handleFinalTranscript(segment);
+          } catch (err) {
+            const message =
+              err instanceof Error
+                ? err.message
+                : "Speech transcription failed.";
+            setErrorMessage(message);
+          } finally {
+            setIsTranscribing(false);
+          }
+        })();
+      },
+    });
+
+    segmenterRef.current = segmenter;
+    setStatusMessage("Live voice assistant active. Listening for speech...");
   };
 
   const stopMicrophone = async () => {
-    if (transcriberRef.current) {
-      transcriberRef.current.stop();
-      transcriberRef.current = null;
+    if (segmenterRef.current) {
+      await segmenterRef.current.stop();
+      segmenterRef.current = null;
     }
     if (micSessionRef.current) {
       await micSessionRef.current.stop();
@@ -204,6 +222,7 @@ export function VoiceAssistant() {
     }
     setSourceMode("none");
     setConnectionStatus("idle");
+    setIsSpeaking(false);
     setAudioLevel(0);
     setStatusMessage("Microphone stopped. Temporary audio buffers cleared.");
   };
@@ -241,13 +260,14 @@ export function VoiceAssistant() {
           );
         },
         onEnded: () => {
-          if (transcriberRef.current) {
-            transcriberRef.current.stop();
-            transcriberRef.current = null;
+          if (segmenterRef.current) {
+            void segmenterRef.current.stop();
+            segmenterRef.current = null;
           }
           micSessionRef.current = null;
           setSourceMode("none");
           setConnectionStatus("idle");
+          setIsSpeaking(false);
           setAudioLevel(0);
           setStatusMessage("Microphone stream ended.");
         },
@@ -274,9 +294,9 @@ export function VoiceAssistant() {
   };
 
   const stopTabAudio = async () => {
-    if (transcriberRef.current) {
-      transcriberRef.current.stop();
-      transcriberRef.current = null;
+    if (segmenterRef.current) {
+      await segmenterRef.current.stop();
+      segmenterRef.current = null;
     }
     if (tabSessionRef.current) {
       await tabSessionRef.current.stop();
@@ -284,6 +304,7 @@ export function VoiceAssistant() {
     }
     setSourceMode("none");
     setConnectionStatus("idle");
+    setIsSpeaking(false);
     setAudioLevel(0);
     setStatusMessage("Browser tab audio stopped. Temporary audio buffers cleared.");
   };
@@ -323,13 +344,14 @@ export function VoiceAssistant() {
           );
         },
         onEnded: () => {
-          if (transcriberRef.current) {
-            transcriberRef.current.stop();
-            transcriberRef.current = null;
+          if (segmenterRef.current) {
+            void segmenterRef.current.stop();
+            segmenterRef.current = null;
           }
           tabSessionRef.current = null;
           setSourceMode("none");
           setConnectionStatus("idle");
+          setIsSpeaking(false);
           setAudioLevel(0);
           setStatusMessage("Browser tab audio sharing ended.");
         },
@@ -658,7 +680,11 @@ export function VoiceAssistant() {
                 </h2>
               </div>
               <span className="text-[11px] text-gray-500">
-                Progressive speech-to-text
+                {isSpeaking
+                  ? "Speech detected..."
+                  : isTranscribing
+                    ? "Transcribing..."
+                    : "Progressive speech-to-text"}
               </span>
             </div>
 
